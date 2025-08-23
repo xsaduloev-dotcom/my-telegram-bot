@@ -1,7 +1,6 @@
 import logging
 import os
-import sqlite3 # Больше не используется, но оставим на всякий случай
-import psycopg2 # Новая библиотека для PostgreSQL
+import psycopg2
 from datetime import datetime, timedelta
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
@@ -25,16 +24,39 @@ try:
     ADMIN_ID = int(os.environ["ADMIN_ID"])
     CHANNEL_ID = os.environ["CHANNEL_ID"]
     WEBHOOK_URL = os.environ["WEBHOOK_URL"]
-    DATABASE_URL = os.environ["DATABASE_URL"] # <<< НОВЫЙ СЕКРЕТ
+    DATABASE_URL = os.environ["DATABASE_URL"]
 except KeyError as e:
     logger.critical(f"ОШИБКА: Секретная переменная {e} не установлена!")
     raise RuntimeError(f"Секретная переменная {e} не установлена!") from e
 
 # --- Константы ---
 SUBSCRIPTION_DAYS = 30
-PAYMENT_INSTRUCTIONS = """Ассалому алейкум! Хуш омадед!...""" # Ваш текст
 
-# --- НОВОЕ: Подключение к базе данных Supabase (PostgreSQL) ---
+### ИЗМЕНЕНИЕ: Разделили текст на две части ###
+WELCOME_TEXT = """
+Здравствуйте и добро пожаловать! 👋
+
+Это официальный бот для доступа к моим обучающим курсам. С его помощью вы можете легко оформить подписку.
+
+Ниже вы найдете инструкцию для оплаты.
+"""
+
+PAYMENT_INSTRUCTIONS = """Ассалому алейкум! Хуш омадед!
+
+Барои дастрас кардани канал бо курсҳои омӯзишӣ, арзиши обуна 100 сомони дар як моҳ аст.
+
+Шумо метавонед тавассути Душанбе Сити пардохт кунед:
+
+1) **Тавассути рақами телефон:**
+   `+992 93 340 4455`
+
+2) **Ба рақами корт:**
+   `9762 0001 2842 4487`
+
+Пас аз пардохт, лутфан скриншоти чекро ба ҳамин чат фиристед.
+"""
+
+# --- Подключение к базе данных ---
 try:
     conn = psycopg2.connect(DATABASE_URL)
     cursor = conn.cursor()
@@ -51,9 +73,14 @@ except Exception as e:
     logger.critical(f"Не удалось подключиться к базе данных: {e}")
     raise e
 
-# --- Функции бота (SQL запросы немного изменены) ---
+# --- Функции бота ---
 
+### ИЗМЕНЕНИЕ: Обновили функцию start ###
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Отправляет приветствие и затем инструкцию по оплате."""
+    # Сначала отправляем общее приветствие на русском
+    await update.message.reply_text(WELCOME_TEXT)
+    # Затем отправляем инструкцию по оплате на таджикском
     await update.message.reply_text(PAYMENT_INSTRUCTIONS, parse_mode='Markdown')
 
 async def forward_to_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -81,7 +108,6 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action == "approve":
         expiry_date = datetime.now() + timedelta(days=SUBSCRIPTION_DAYS)
         
-        # Используем синтаксис psycopg2 для безопасности
         cursor.execute("INSERT INTO users (user_id, expiry_date, username) VALUES (%s, %s, %s) ON CONFLICT (user_id) DO UPDATE SET expiry_date = EXCLUDED.expiry_date, username = EXCLUDED.username", (user_id, expiry_date, username))
         conn.commit()
         
