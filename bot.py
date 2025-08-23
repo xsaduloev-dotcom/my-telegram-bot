@@ -25,7 +25,6 @@ try:
     CHANNEL_ID = os.environ["CHANNEL_ID"]
     WEBHOOK_URL = os.environ["WEBHOOK_URL"]
 except KeyError as e:
-    # Эта ошибка теперь будет очень четко видна в логах
     logger.critical(f"ОШИБКА: Секретная переменная {e} не установлена! Бот не может запуститься.")
     raise RuntimeError(f"Секретная переменная {e} не установлена!") from e
 
@@ -47,7 +46,7 @@ PAYMENT_INSTRUCTIONS = """Ассалому алейкум! Хуш омадед!
 """
 
 # --- Настройка базы данных (оставляем как есть) ---
-conn = sqlite3.connect('subscribers.db', check_same_thread=False)
+conn = sqlite3.connect('subscribers.db', check_same_thread=False, isolation_level=None)
 cursor = conn.cursor()
 cursor.execute('''
 CREATE TABLE IF NOT EXISTS users (
@@ -56,9 +55,8 @@ CREATE TABLE IF NOT EXISTS users (
     username TEXT
 )
 ''')
-conn.commit()
 
-# --- Функции бота (немного улучшены) ---
+# --- Функции бота ---
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Отправляет приветственное сообщение при команде /start."""
@@ -67,7 +65,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def forward_to_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Пересылает чек админу и добавляет кнопки."""
     user = update.message.from_user
-    username = user.username or user.first_name # Берем username, а если его нет - имя
+    username = user.username or user.first_name
     
     keyboard = [
         [
@@ -103,8 +101,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         expiry_date_str = expiry_date.strftime('%Y-%m-%d %H:%M:%S')
 
         cursor.execute("INSERT OR REPLACE INTO users (user_id, expiry_date, username) VALUES (?, ?, ?)", (user_id, expiry_date_str, username))
-        conn.commit()
-
+        
         try:
             invite_link = await context.bot.create_chat_invite_link(chat_id=CHANNEL_ID, member_limit=1)
             await context.bot.send_message(
@@ -124,6 +121,30 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             logger.error(f"Не удалось уведомить об отклонении пользователя {user_id}: {e}")
             await query.edit_message_text(text=f"❌ Заявка от @{username} ({user_id}) отклонена, но не удалось отправить ему уведомление.")
 
+# +++ НОВАЯ ФУНКЦИЯ ДЛЯ АДМИНА +++
+async def list_users(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Отправляет админу список активных подписчиков."""
+    # Проверяем, что команду отправил админ
+    if update.message.from_user.id != ADMIN_ID:
+        await update.message.reply_text("Эта команда доступна только администратору.")
+        return
+
+    cursor.execute("SELECT username, expiry_date FROM users ORDER BY expiry_date ASC")
+    all_users = cursor.fetchall()
+
+    if not all_users:
+        await update.message.reply_text("На данный момент активных подписчиков нет.")
+        return
+
+    message = "<b>Список активных подписчиков:</b>\n\n"
+    for username, expiry_date_str in all_users:
+        expiry_date = datetime.strptime(expiry_date_str, '%Y-%m-%d %H:%M:%S')
+        days_left = (expiry_date - datetime.now()).days
+        message += f"👤 @{username} - до {expiry_date.strftime('%d.%m.%Y')} (осталось ~{days_left} дн.)\n"
+
+    await update.message.reply_text(message, parse_mode='HTML')
+
+
 async def check_subscriptions(context: ContextTypes.DEFAULT_TYPE):
     """Проверяет и удаляет пользователей с истекшей подпиской."""
     logger.info("Выполняется плановая проверка подписок...")
@@ -141,27 +162,24 @@ async def check_subscriptions(context: ContextTypes.DEFAULT_TYPE):
             logger.error(f"Не удалось удалить пользователя @{username} ({user_id}): {e}")
         finally:
             cursor.execute("DELETE FROM users WHERE user_id = ?", (user_id,))
-            conn.commit()
+            
     logger.info("Проверка подписок завершена.")
 
 
 def main():
     """Основная функция запуска бота."""
-    # Вместо BOT_TOKEN напрямую, используем builder для большей гибкости
     application = Application.builder().token(BOT_TOKEN).build()
 
     # Добавляем обработчики команд и сообщений
     application.add_handler(CommandHandler("start", start))
+    # +++ ДОБАВЛЯЕМ НОВУЮ КОМАНДУ +++
+    application.add_handler(CommandHandler("list_users", list_users))
     application.add_handler(MessageHandler(filters.PHOTO | filters.Document.ALL, forward_to_admin))
     application.add_handler(CallbackQueryHandler(button_callback))
     
-    # Добавляем фоновую задачу проверки подписок
-    application.job_queue.run_repeating(check_subscriptions, interval=3600, first=10) # Проверка каждый час
+    application.job_queue.run_repeating(check_subscriptions, interval=3600, first=10)
 
-    # Настройка и запуск вебхука
     port = int(os.environ.get('PORT', 8443))
-    
-    # Собираем финальный URL для вебхука. Добавляем секретный путь, равный токену.
     webhook_path = f"/{BOT_TOKEN}"
     full_webhook_url = f"{WEBHOOK_URL}{webhook_path}"
 
@@ -174,4 +192,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
